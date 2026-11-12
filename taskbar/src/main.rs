@@ -16,6 +16,7 @@ mod power;
 mod screenoff;
 mod powercfg;
 mod powerpanel;
+mod preview;
 mod shell;
 mod tray;
 mod util;
@@ -106,6 +107,12 @@ const WM_POWER_HIDE: u32 = WM_APP + 10;
 const T_LIVE_RESIZE: usize = 10;
 const T_MONITOR: usize = 11;
 const T_LANG: usize = 12;
+/// hover delay before window previews open
+const T_PREVIEW: usize = 13;
+/// while previews are open: closes them once the mouse has left them
+const T_PREVIEW_CHECK: usize = 14;
+const PREVIEW_DELAY_MS: u32 = 400;
+const PREVIEW_LINGER: Duration = Duration::from_millis(350);
 static LIVE_RESIZE_PENDING: AtomicBool = AtomicBool::new(false);
 const WM_FLYOUT_HIDE: u32 = WM_APP + 3;
 
@@ -132,6 +139,14 @@ struct App {
     tray: Tray,
     tray_hook: Option<TrayHook>,
     flyout: Option<flyout::Flyout>,
+    /// live window thumbnails for the hovered app button
+    preview: Option<preview::Preview>,
+    /// app button waiting for the hover delay: (bar, group)
+    preview_pending: Option<(usize, usize)>,
+    /// since when the mouse has been away from the open previews
+    preview_away: Option<Instant>,
+    /// a click on the bar closed the previews: they stay closed until the hover moves on
+    preview_suppressed: bool,
     start: Option<startmenu::StartMenu>,
     settings: Option<settings::SettingsPanel>,
     /// battery panel: power plan, power mode, screen/sleep timers
@@ -424,6 +439,10 @@ impl App {
             tray: Tray::default(),
             tray_hook: None,
             flyout: None,
+            preview: None,
+            preview_pending: None,
+            preview_away: None,
+            preview_suppressed: false,
             start: None,
             settings: None,
             power: None,
@@ -576,9 +595,115 @@ impl App {
             }
         }
         let sig = hasher.finish();
-        if sig != self.groups_sig || FG_DIRTY.swap(false, Ordering::AcqRel) {
+        let fg_changed = FG_DIRTY.swap(false, Ordering::AcqRel);
+        if sig != self.groups_sig || fg_changed {
             self.groups_sig = sig;
             self.invalidate_all();
+            self.refresh_preview();
+        }
+    }
+
+    // ---- window previews ----
+
+    /// Hover moved on a bar: arm the delay for an app button with windows, or switch
+    /// the open previews over to it right away.
+    fn preview_hover(&mut self, bar: usize, hit: Option<Hit>, changed: bool) {
+        if changed {
+            self.preview_suppressed = false;
+        }
+        if !self.cfg.window_previews || self.preview_suppressed {
+            return;
+        }
+        let target = match hit {
+            Some(Hit::App(g)) if self.groups.get(g).is_some_and(|g| !g.windows.is_empty()) => Some(g),
+            _ => None,
+        };
+        let open_key = self.preview.as_ref().filter(|p| p.open).map(|p| p.key.clone());
+        match (target, open_key) {
+            (Some(g), Some(key)) => {
+                if self.groups[g].key != key {
+                    self.open_preview(bar, g);
+                }
+            }
+            (Some(g), None) => {
+                if changed || self.preview_pending.is_none() {
+                    self.preview_pending = Some((bar, g));
+                    schedule(T_PREVIEW, PREVIEW_DELAY_MS);
+                }
+            }
+            (None, _) => self.preview_pending = None,
+        }
+    }
+
+    /// The hover delay ran out: open if the mouse is still on that button.
+    fn preview_delay_done(&mut self) {
+        let Some((b, g)) = self.preview_pending.take() else { return };
+        let still = self.bars.get(b).is_some_and(|bar| bar.hover == Some(Hit::App(g)) && bar.pressed.is_none());
+        let busy = self.start.as_ref().is_some_and(|m| m.open) || self.flyout.as_ref().is_some_and(|f| f.open);
+        if still && !busy {
+            self.open_preview(b, g);
+        }
+    }
+
+    fn open_preview(&mut self, b: usize, g: usize) {
+        let Some(bar) = self.bars.get(b) else { return };
+        let Some(grp) = self.groups.get(g) else { return };
+        let Some((_, r)) = bar.items.iter().find(|(h, _)| *h == Hit::App(g)) else { return };
+        let icon = RECT {
+            left: bar.rect.left + r.left as i32,
+            top: bar.rect.top + r.top as i32,
+            right: bar.rect.left + r.right as i32,
+            bottom: bar.rect.top + r.bottom as i32,
+        };
+        let (bar_rect, mon, scale) = (bar.rect, bar.mon_rect, bar.scale);
+        let app_icon = self.icons.nearest(&grp.icon_sources);
+        let (key, windows) = (grp.key.clone(), grp.windows.clone());
+        if self.preview.is_none() {
+            let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+            self.preview = preview::Preview::new(hinst.into());
+        }
+        let Some(p) = self.preview.as_mut() else { return };
+        p.show(&self.cfg, &key, &windows, app_icon, icon, bar_rect, mon, scale);
+        self.preview_away = None;
+        schedule(T_PREVIEW_CHECK, 100);
+    }
+
+    /// Follows the shown app's windows after a rescan (closed, retitled, new).
+    fn refresh_preview(&mut self) {
+        let Some(p) = self.preview.as_mut().filter(|p| p.open) else { return };
+        match self.groups.iter().find(|g| g.key == p.key) {
+            Some(g) => p.update(&g.windows),
+            None => p.hide(),
+        }
+        if let Some(p) = &self.preview {
+            p.invalidate();
+        }
+    }
+
+    /// Polled while previews are open: close them once the mouse has been away a moment.
+    fn preview_check(&mut self) -> bool {
+        let Some(p) = self.preview.as_mut().filter(|p| p.open) else { return false };
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        if p.holds(pt) {
+            self.preview_away = None;
+            return true;
+        }
+        let since = *self.preview_away.get_or_insert_with(Instant::now);
+        if since.elapsed() >= PREVIEW_LINGER {
+            p.hide();
+            self.preview_away = None;
+            return false;
+        }
+        true
+    }
+
+    fn hide_preview(&mut self) {
+        self.preview_pending = None;
+        if let Some(p) = self.preview.as_mut() {
+            p.hide();
         }
     }
 
@@ -592,6 +717,7 @@ impl App {
     }
 
     fn rebuild_bars(&mut self) {
+        self.hide_preview();
         self.hide_start();
         self.hide_overflow();
         self.destroy_bars();
@@ -722,7 +848,8 @@ impl App {
             bar.tracking = true;
         }
         let hit = bar.hit_test(x, y);
-        if hit != bar.hover {
+        let changed = hit != bar.hover;
+        if changed {
             if let Some(Hit::Tray(t)) = bar.hover {
                 self.tray.send(t, TrayAction::HoverLeave);
             }
@@ -737,6 +864,7 @@ impl App {
         if let Some(Hit::Tray(t)) = hit {
             self.tray.send(t, TrayAction::Move);
         }
+        self.preview_hover(i, hit, changed);
     }
 
     fn mouse_leave(&mut self, hwnd: HWND) {
@@ -748,6 +876,8 @@ impl App {
         bar.tracking = false;
         bar.hover = None;
         bar.pressed = None;
+        self.preview_pending = None;
+        self.preview_suppressed = false;
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
@@ -844,6 +974,7 @@ impl App {
 
     fn toggle_start(&mut self, bar: usize) {
         self.hide_overflow();
+        self.hide_preview();
         let Some(m) = self.start.as_mut() else { return };
         if m.open {
             m.hide();
@@ -1126,6 +1257,11 @@ impl App {
                 let _ = DestroyWindow(m.hwnd);
             }
         }
+        if let Some(p) = self.preview.take() {
+            unsafe {
+                let _ = DestroyWindow(p.hwnd);
+            }
+        }
         if let Some(f) = self.flyout.take() {
             unsafe {
                 let _ = DestroyWindow(f.hwnd);
@@ -1303,6 +1439,8 @@ fn press(hwnd: HWND, lp: LPARAM) {
         let i = a.bar_index(hwnd)?;
         let hit = a.bars[i].hit_test(x, y);
         a.bars[i].pressed = hit;
+        a.hide_preview();
+        a.preview_suppressed = true;
         let tray_pid = match hit {
             Some(Hit::Tray(t)) => a.tray.owner_pid(t),
             _ => None,
@@ -1940,6 +2078,108 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
     }
 }
 
+/// Window previews: click a card to switch to its window, × or middle click to close it.
+unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                let _ = EndPaint(hwnd, &ps);
+                let done = with_app(|a| {
+                    let focused = GetForegroundWindow();
+                    if let Some(p) = a.preview.as_mut() {
+                        p.paint(&a.d2d, &a.dw, &a.cfg, focused);
+                    }
+                });
+                if done.is_none() {
+                    let _ = PostMessageW(Some(hwnd), WM_REPAINT, WPARAM(0), LPARAM(0));
+                }
+                LRESULT(0)
+            }
+            WM_REPAINT => {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            // never take focus: the clicked card's window must get it
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_xy(lp);
+                with_app(|a| {
+                    let Some(p) = a.preview.as_mut() else { return };
+                    if !p.tracking {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+                        p.tracking = true;
+                    }
+                    let hit = p.hit_test(x, y);
+                    if hit != p.hover {
+                        p.hover = hit;
+                        p.invalidate();
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE_ => {
+                with_app(|a| {
+                    if let Some(p) = a.preview.as_mut() {
+                        p.tracking = false;
+                        p.hover = None;
+                        p.pressed = None;
+                        p.invalidate();
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+                let (x, y) = lparam_xy(lp);
+                with_app(|a| {
+                    if let Some(p) = a.preview.as_mut() {
+                        p.pressed = p.hit_test(x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let (x, y) = lparam_xy(lp);
+                let middle = msg == WM_MBUTTONUP;
+                let act = with_app(|a| {
+                    let p = a.preview.as_mut()?;
+                    let hit = p.hit_test(x, y);
+                    let pressed = p.pressed.take();
+                    if hit.is_none() || hit != pressed {
+                        return None;
+                    }
+                    let hit = hit?;
+                    let target = p.window_of(hit)?;
+                    let close = middle || matches!(hit, preview::PreviewHit::Close(_));
+                    if !close {
+                        a.hide_preview();
+                    }
+                    Some((target, close))
+                })
+                .flatten();
+                match act {
+                    Some((target, true)) => {
+                        syscommand(target, SC_CLOSE);
+                        schedule_rescan();
+                    }
+                    Some((target, false)) => activate(target),
+                    None => {}
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
 unsafe extern "system" fn power_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
@@ -2269,6 +2509,15 @@ unsafe extern "system" fn receiver_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                             }
                         });
                     }
+                    T_PREVIEW => {
+                        let _ = KillTimer(Some(hwnd), T_PREVIEW);
+                        with_app(|a| a.preview_delay_done());
+                    }
+                    T_PREVIEW_CHECK => {
+                        if with_app(|a| a.preview_check()) == Some(false) {
+                            let _ = KillTimer(Some(hwnd), T_PREVIEW_CHECK);
+                        }
+                    }
                     T_LANG => {
                         with_app(|a| a.update_lang());
                     }
@@ -2490,6 +2739,7 @@ fn main() {
     register_class(w!("DocksyStart"), Some(start_proc), true);
     register_class(w!("DocksySettings"), Some(settings_proc), false);
     register_class(w!("DocksyPower"), Some(power_proc), false);
+    register_class(w!("DocksyPreview"), Some(preview_proc), false);
 
     let recv = unsafe {
         CreateWindowExW(

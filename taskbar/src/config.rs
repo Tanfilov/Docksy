@@ -79,6 +79,8 @@ pub struct Config {
     pub tray_show_all: bool,
     pub hide_windows_taskbar: bool,
     pub win_key_opens_start: bool,
+    pub window_previews: bool,
+    pub start_recently_added: bool,
 
     pub font_size: f32,
     pub time_format: String,
@@ -114,6 +116,8 @@ impl Default for Config {
             tray_show_all: false,
             hide_windows_taskbar: true,
             win_key_opens_start: true,
+            window_previews: true,
+            start_recently_added: true,
             font_size: 14.0,
             time_format: String::new(),
             date_format: String::new(),
@@ -149,6 +153,8 @@ tray_on_all_monitors = false # tray icons on every monitor, not only the primary
 tray_show_all = false    # true = no ^ overflow; otherwise Windows' "Other system tray icons" setting decides
 hide_windows_taskbar = true
 win_key_opens_start = true # Win key opens Docksy's Start panel (false = Windows' Start)
+window_previews = true   # hovering an app shows live thumbnails of its windows
+start_recently_added = true # Start panel lists apps installed in the last 30 days
 
 font_size = 14
 time_format = ""         # empty = Windows format; e.g. "HH:mm" or "h:mm tt"

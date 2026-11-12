@@ -1,4 +1,4 @@
-//! Docksy's own Start panel: search box, pinned apps, all apps, and a footer with
+//! Docksy's own Start panel: search box, pinned apps, recently added apps, all apps, and a footer with
 //! the account (lock, sign out) and power (sleep, shut down, restart) buttons.
 //!
 //! Windows' Start menu can't be placed next to our button (it always opens from
@@ -15,7 +15,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use windows::Win32::{
@@ -66,6 +66,8 @@ pub struct AppEntry {
     pub listed: bool,
     /// command that finds it too ("cmd" for Command Prompt), lowercase
     pub key: String,
+    /// when it was installed (see `install_times`), for "Recently added"
+    pub added: Option<SystemTime>,
 }
 
 /// A program or Windows tool that isn't in the Apps folder, found by search.
@@ -265,13 +267,13 @@ pub fn enumerate_apps() -> Vec<AppEntry> {
                 };
                 if let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) {
                     if !name.is_empty() && !id.is_empty() {
-                        apps.push(AppEntry { name, id, listed: true, key: String::new() });
+                        apps.push(AppEntry { name, id, listed: true, key: String::new(), added: None });
                     }
                 }
             }
         }
     }
-    let hidden = hidden_shortcut_names();
+    let (hidden, created) = scan_shortcuts();
     apps.retain_mut(|a| match is_start_app(a, &hidden) {
         Shown::Listed => true,
         Shown::SearchOnly => {
@@ -283,7 +285,25 @@ pub fn enumerate_apps() -> Vec<AppEntry> {
     apps.sort_by_key(|a| (a.name.to_lowercase(), !a.listed));
     // same app listed twice (e.g. a Store and a desktop entry): keep one
     apps.dedup_by(|a, b| a.id == b.id || a.name.eq_ignore_ascii_case(&b.name));
+    install_times(&mut apps, &created);
     apps
+}
+
+/// When each app was installed. The Apps folder has no install date, so this goes by
+/// what the install left behind: desktop apps by when their Start Menu shortcut was
+/// created, Store apps by when their per-user data folder
+/// (`%LOCALAPPDATA%\Packages\<family>`) was created, which app updates keep.
+fn install_times(apps: &mut [AppEntry], shortcuts: &HashMap<String, SystemTime>) {
+    let packages = std::env::var("LOCALAPPDATA").map(|p| std::path::Path::new(&p).join("Packages")).ok();
+    for a in apps.iter_mut() {
+        a.added = match a.id.split_once('!') {
+            Some((family, _)) => packages
+                .as_ref()
+                .and_then(|dir| std::fs::metadata(dir.join(family)).ok())
+                .and_then(|m| m.created().ok()),
+            None => shortcuts.get(&name_key(&a.name)).copied(),
+        };
+    }
 }
 
 /// Start Menu folders whose shortcuts Windows 11 Start doesn't list (it shows a
@@ -316,39 +336,58 @@ fn shell_display_name(path: &std::path::Path) -> Option<String> {
     }
 }
 
-/// Names of shortcuts that Windows' Start "All" list doesn't show: those inside the
-/// Windows tool folders, and those buried two or more folders deep (e.g. the
-/// "Visual Studio 2022\Visual Studio Tools\..." prompts or codec settings).
-fn hidden_shortcut_names() -> HashSet<String> {
+/// Walks the Start Menu shortcuts. Returns the names of those Windows' Start "All"
+/// list doesn't show (inside the Windows tool folders, or buried two or more folders
+/// deep, e.g. the "Visual Studio 2022\Visual Studio Tools\..." prompts or codec
+/// settings), and when each shortcut was created, by name (newest wins).
+fn scan_shortcuts() -> (HashSet<String>, HashMap<String, SystemTime>) {
     let mut names = HashSet::new();
+    let mut created = HashMap::new();
     let roots = [
         std::env::var("APPDATA").map(|p| format!(r"{p}\Microsoft\Windows\Start Menu\Programs")),
         std::env::var("ProgramData").map(|p| format!(r"{p}\Microsoft\Windows\Start Menu\Programs")),
     ];
-    fn walk(dir: &std::path::Path, depth: usize, tool_folder: bool, names: &mut HashSet<String>) {
+    fn walk(
+        dir: &std::path::Path,
+        depth: usize,
+        tool_folder: bool,
+        names: &mut HashSet<String>,
+        created: &mut HashMap<String, SystemTime>,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for e in entries.flatten() {
             let path = e.path();
             if path.is_dir() {
                 let folder = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                 let tools = tool_folder || (depth == 0 && TOOL_FOLDERS.contains(&folder.as_str()));
-                walk(&path, depth + 1, tools, names);
-            } else if (tool_folder || depth >= 2)
-                && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
-            {
+                walk(&path, depth + 1, tools, names, created);
+            } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                let mut keys = Vec::with_capacity(2);
                 if let Some(stem) = path.file_stem() {
-                    names.insert(name_key(&stem.to_string_lossy()));
+                    keys.push(name_key(&stem.to_string_lossy()));
                 }
-                if let Some(shown) = shell_display_name(&path) {
-                    names.insert(name_key(&shown));
+                if tool_folder || depth >= 2 {
+                    // the localized name (desktop.ini) matters for hiding
+                    if let Some(shown) = shell_display_name(&path) {
+                        keys.push(name_key(&shown));
+                    }
+                    names.extend(keys.iter().cloned());
+                }
+                if let Some(t) = e.metadata().ok().and_then(|m| m.created().ok()) {
+                    for k in keys {
+                        let slot = created.entry(k).or_insert(t);
+                        if t > *slot {
+                            *slot = t;
+                        }
+                    }
                 }
             }
         }
     }
     for root in roots.into_iter().flatten() {
-        walk(std::path::Path::new(&root), 0, false, &mut names);
+        walk(std::path::Path::new(&root), 0, false, &mut names, &mut created);
     }
-    names
+    (names, created)
 }
 
 enum Shown {
@@ -437,6 +476,8 @@ fn save_pins(pins: &[String]) {
 pub enum StartHit {
     /// index into `pins`
     Pinned(usize),
+    /// index into `recent`
+    Recent(usize),
     /// index into `apps`
     App(usize),
     /// index into `commands`
@@ -459,6 +500,8 @@ pub struct StartMenu {
     pub commands: Vec<Command>,
     apps_loaded_at: Option<Instant>,
     pub pins: Vec<String>,
+    /// "Recently added": indexes into `apps`, newest first
+    recent: Vec<usize>,
     pub query: String,
     scroll: f32,
     max_scroll: f32,
@@ -501,6 +544,7 @@ impl StartMenu {
             commands: Vec::new(),
             apps_loaded_at: None,
             pins: load_pins(),
+            recent: Vec::new(),
             query: String::new(),
             scroll: 0.0,
             max_scroll: 0.0,
@@ -523,6 +567,7 @@ impl StartMenu {
     pub fn set_apps(&mut self, apps: Vec<AppEntry>, commands: Vec<Command>) {
         self.apps = apps;
         self.commands = commands;
+        self.recent = recently_added(&self.apps);
         self.apps_loaded_at = Some(Instant::now());
         self.invalidate();
     }
@@ -560,6 +605,7 @@ impl StartMenu {
         match hit {
             StartHit::Pinned(i) => self.pins.get(i).cloned(),
             StartHit::App(i) => self.apps.get(i).map(|a| a.id.clone()),
+            StartHit::Recent(k) => self.recent.get(k).and_then(|&i| self.apps.get(i)).map(|a| a.id.clone()),
             StartHit::Cmd(_) | StartHit::Run | StartHit::User | StartHit::Power => None,
         }
     }
@@ -567,7 +613,9 @@ impl StartMenu {
     /// What to open for a hit: (file, arguments).
     pub fn launch_target(&self, hit: StartHit) -> Option<(String, Option<String>)> {
         match hit {
-            StartHit::Pinned(_) | StartHit::App(_) => self.id_of(hit).map(|id| (shell_path(&id), None)),
+            StartHit::Pinned(_) | StartHit::App(_) | StartHit::Recent(_) => {
+                self.id_of(hit).map(|id| (shell_path(&id), None))
+            }
             StartHit::Cmd(i) => {
                 let c = self.commands.get(i)?;
                 Some((c.path.clone(), (!c.args.is_empty()).then(|| c.args.clone())))
@@ -581,7 +629,9 @@ impl StartMenu {
     pub fn can_elevate(&self, hit: StartHit) -> bool {
         match hit {
             StartHit::Cmd(_) | StartHit::Run => true,
-            StartHit::Pinned(_) | StartHit::App(_) => self.id_of(hit).is_some_and(|id| !id.contains('!')),
+            StartHit::Pinned(_) | StartHit::App(_) | StartHit::Recent(_) => {
+                self.id_of(hit).is_some_and(|id| !id.contains('!'))
+            }
             StartHit::User | StartHit::Power => false,
         }
     }
@@ -784,6 +834,11 @@ impl StartMenu {
         ((28.0 * s).round() * 1.25) as u32
     }
 
+    /// "Recently added" icons, smaller than the list's
+    fn small_px(s: f32) -> u32 {
+        ((24.0 * s).round() * 1.25) as u32
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
     }
@@ -800,6 +855,9 @@ impl StartMenu {
         };
         for id in &self.pins {
             want(shell_path(id), Self::tile_px(s));
+        }
+        for &i in &self.recent {
+            want(shell_path(&self.apps[i].id), Self::small_px(s));
         }
         for a in self.apps.iter().filter(|a| a.listed) {
             want(shell_path(&a.id), Self::row_px(s));
@@ -853,6 +911,9 @@ impl StartMenu {
             return;
         };
         let Some(key_fmt) = Self::format(dw, fs * 0.9, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING) else {
+            return;
+        };
+        let Some(small_fmt) = Self::format(dw, fs * 0.8, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING) else {
             return;
         };
         let Some(glyph_fmt) = Self::format_font(
@@ -947,6 +1008,41 @@ impl StartMenu {
                     }
                     let rows = self.pins.len().div_ceil(cols) as f32;
                     y += rows * cell_h + 8.0 * s;
+                }
+
+                // recently added: a compact grid of small icons with the name and age
+                if cfg.start_recently_added && !self.recent.is_empty() {
+                    draw_text("Recently added", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
+                    y += 30.0 * s;
+                    let cols = 3usize;
+                    let cell_w = (w - 2.0 * pad) / cols as f32;
+                    let cell_h = 48.0 * s;
+                    let icon = (24.0 * s).round();
+                    let now = SystemTime::now();
+                    for (k, &i) in self.recent.clone().iter().enumerate() {
+                        let a = &self.apps[i];
+                        let (col, row) = ((k % cols) as f32, (k / cols) as f32);
+                        let r = rf(pad + col * cell_w, y + row * cell_h, pad + (col + 1.0) * cell_w, y + (row + 1.0) * cell_h);
+                        let hit = StartHit::Recent(k);
+                        if hover_hit == Some(hit) {
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b_hover);
+                        }
+                        if let Some(img) = icon_for(&shell_path(&a.id), Self::small_px(s)) {
+                            if let Some(bmp) = cached_bitmap(&mut self.bitmaps, &rt, &img) {
+                                used.insert(img.id);
+                                let (cx, cy) = (r.left + 10.0 * s + icon / 2.0, (r.top + r.bottom) / 2.0);
+                                let (src, dst) = img.fit(cx, cy, icon);
+                                rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
+                            }
+                        }
+                        let tx = r.left + 10.0 * s + icon + 10.0 * s;
+                        let mid = (r.top + r.bottom) / 2.0;
+                        draw_text(&a.name, &name_fmt, rf(tx, r.top + 4.0 * s, r.right - 6.0 * s, mid + 1.0 * s), &b_text);
+                        let age = a.added.map(|t| added_ago(now, t)).unwrap_or_default();
+                        draw_text(&age, &small_fmt, rf(tx, mid + 1.0 * s, r.right - 6.0 * s, r.bottom - 4.0 * s), &b_dim);
+                        items.push((hit, r));
+                    }
+                    y += self.recent.len().div_ceil(cols) as f32 * cell_h + 8.0 * s;
                 }
                 draw_text("All apps", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
                 y += 30.0 * s;
@@ -1046,6 +1142,32 @@ impl StartMenu {
         if self.bitmaps.len() > 800 {
             self.bitmaps.retain(|id, _| used.contains(id));
         }
+    }
+}
+
+/// How many apps "Recently added" shows at most, and how far back it looks.
+const RECENT_MAX: usize = 6;
+const RECENT_DAYS: u64 = 30;
+
+/// The newest listed apps installed in the last `RECENT_DAYS` days (indexes into `apps`).
+fn recently_added(apps: &[AppEntry]) -> Vec<usize> {
+    let since = SystemTime::now() - Duration::from_secs(RECENT_DAYS * 24 * 3600);
+    let mut recent: Vec<(SystemTime, usize)> = apps
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.listed)
+        .filter_map(|(i, a)| a.added.filter(|&t| t >= since).map(|t| (t, i)))
+        .collect();
+    recent.sort_by(|a, b| b.0.cmp(&a.0));
+    recent.into_iter().take(RECENT_MAX).map(|(_, i)| i).collect()
+}
+
+/// "Today", "Yesterday", "5 days ago" (calendar days, local time).
+fn added_ago(now: SystemTime, t: SystemTime) -> String {
+    match util::local_day(now).saturating_sub(util::local_day(t)) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        n => format!("{n} days ago"),
     }
 }
 

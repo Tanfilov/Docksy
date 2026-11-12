@@ -33,6 +33,25 @@ pub fn from_wide(buf: &[u16]) -> String {
 }
 
 /// `%APPDATA%\Docksy` (config, pins).
+/// Local calendar day number of `t` (days since 1601), for "today" / "yesterday".
+pub fn local_day(t: std::time::SystemTime) -> u64 {
+    use windows::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
+    const UNIX_TO_FILETIME: u64 = 116_444_736_000_000_000;
+    const TICKS_PER_DAY: u64 = 864_000_000_000;
+    let ticks = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_nanos() / 100) as u64)
+        .unwrap_or(0)
+        + UNIX_TO_FILETIME;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut local = FILETIME::default();
+    let ticks = match unsafe { FileTimeToLocalFileTime(&ft, &mut local) } {
+        Ok(()) => ((local.dwHighDateTime as u64) << 32) | local.dwLowDateTime as u64,
+        Err(_) => ticks,
+    };
+    ticks / TICKS_PER_DAY
+}
+
 pub fn data_dir() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     let dir = PathBuf::from(base).join("Docksy");
