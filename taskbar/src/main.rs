@@ -94,8 +94,6 @@ const T_REPOSITION: usize = 7;
 const T_TRAY_SETTINGS: usize = 8;
 const WM_FLYOUT_CLOSE: u32 = WM_APP + 4;
 
-/// Quits Docksy; shutdown() gives the screen edge back to the Windows taskbar.
-const EXIT_LABEL: &str = "Close Docksy (back to Windows taskbar)";
 const WM_APPS_READY: u32 = WM_APP + 5;
 const WM_START_HIDE: u32 = WM_APP + 6;
 const WM_SETTINGS_HIDE: u32 = WM_APP + 7;
@@ -1348,10 +1346,7 @@ fn run_action(owner: HWND, act: Act) {
                 let label = if windows.len() == 1 { "Close window" } else { "Close all windows" };
                 items.push((4, label.into(), false));
             }
-            items.push((0, String::new(), false));
-            items.push((9, EXIT_LABEL.into(), false));
             match popup(owner, &items) {
-                9 => unsafe { PostQuitMessage(0) },
                 1 => util::shell_open(&target, None),
                 2 => {
                     if let Some(p) = pinned {
@@ -1380,9 +1375,8 @@ fn run_action(owner: HWND, act: Act) {
         Act::BarMenu => {
             let auto = autostart_enabled();
             // (position and sizes live in Taskbar settings; files can still be edited by hand)
+            // (closing Docksy lives in Taskbar settings, away from everyday items)
             let items = vec![
-                (6, EXIT_LABEL.to_string(), false),
-                (0, String::new(), false),
                 (1, "Task Manager".to_string(), false),
                 (8, "Taskbar settings...".to_string(), false),
                 (7, "Choose which tray icons show...".to_string(), false),
@@ -1401,7 +1395,6 @@ fn run_action(owner: HWND, act: Act) {
                 5 => {
                     with_app(|a| a.restart());
                 }
-                6 => unsafe { PostQuitMessage(0) },
                 _ => {}
             }
         }
@@ -2014,6 +2007,8 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         Some(SettingsHit::Reset) => a.reset_settings(),
                         Some(SettingsHit::Position(pos)) => a.set_position(pos),
                         Some(SettingsHit::Close) => p.hide(),
+                        // shutdown() gives the screen edge back to the Windows taskbar
+                        Some(SettingsHit::Quit) => PostQuitMessage(0),
                         None => {}
                     }
                 });

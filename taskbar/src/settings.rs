@@ -84,6 +84,8 @@ pub enum SettingsHit {
     Position(Position),
     Reset,
     Close,
+    /// quit Docksy and give the screen edge back to the Windows taskbar
+    Quit,
 }
 
 pub struct SettingsPanel {
@@ -101,6 +103,7 @@ pub struct SettingsPanel {
     /// slider rows (whole row is clickable)
     rows: Vec<(Slider, D2D_RECT_F)>,
     reset_rect: D2D_RECT_F,
+    quit_rect: D2D_RECT_F,
     close_rect: D2D_RECT_F,
     /// taskbar position buttons
     positions: Vec<(Position, D2D_RECT_F)>,
@@ -137,6 +140,7 @@ impl SettingsPanel {
             tracks: Vec::new(),
             rows: Vec::new(),
             reset_rect: rf(0.0, 0.0, 0.0, 0.0),
+            quit_rect: rf(0.0, 0.0, 0.0, 0.0),
             positions: Vec::new(),
             close_rect: rf(0.0, 0.0, 0.0, 0.0),
         })
@@ -186,6 +190,9 @@ impl SettingsPanel {
         }
         if inside(&self.reset_rect) {
             return Some(SettingsHit::Reset);
+        }
+        if inside(&self.quit_rect) {
+            return Some(SettingsHit::Quit);
         }
         if let Some((p, _)) = self.positions.iter().find(|(_, r)| inside(r)) {
             return Some(SettingsHit::Position(*p));
@@ -356,6 +363,12 @@ impl SettingsPanel {
             let b = if self.hover == Some(SettingsHit::Reset) { &b_hover } else { &b_button };
             rt.FillRoundedRectangle(&round(self.reset_rect, 6.0 * s), b);
             draw("Reset to defaults", &button_fmt, self.reset_rect, &b_text);
+
+            // close Docksy: same row, right side, kept apart from the everyday menus
+            self.quit_rect = rf(w - pad - bw, y + 4.0 * s, w - pad, y + 40.0 * s);
+            let b = if self.hover == Some(SettingsHit::Quit) { &b_hover } else { &b_button };
+            rt.FillRoundedRectangle(&round(self.quit_rect, 6.0 * s), b);
+            draw("Close Docksy", &button_fmt, self.quit_rect, &b_text);
 
             if rt.EndDraw(None, None).is_err() {
                 self.rt = None;

@@ -111,9 +111,10 @@ the same folder).
 ## Use
 
 - Run `docksy.exe`. It hides the Windows taskbar while running.
-- Right-click empty space on the bar for: **Close Docksy (back to Windows taskbar)**,
-  Task Manager, Taskbar settings (position and sizes), which tray icons show,
-  Start with Windows, and restart.
+- Right-click empty space on the bar for: Task Manager, Taskbar settings (position
+  and sizes), which tray icons show, Start with Windows, and restart.
+- To close Docksy and get the Windows taskbar back: right-click the bar →
+  **Taskbar settings...** → **Close Docksy** (or run `docksy.exe --quit`).
 - If it ever crashes and the Windows taskbar stays hidden: `docksy.exe --restore`.
 - `docksy.exe --dump` writes how pins and windows are detected to the log.
 
