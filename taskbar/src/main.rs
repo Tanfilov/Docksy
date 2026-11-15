@@ -1795,7 +1795,7 @@ fn start_button_menu(owner: HWND) {
         Power(Power),
         Desktop,
     }
-    let entries: Vec<Option<(&str, Item)>> = vec![
+    let mut entries: Vec<Option<(&str, Item)>> = vec![
         Some(("Installed apps", Item::Open("ms-settings:appsfeatures"))),
         Some(("Power Options", Item::Open("ms-settings:powersleep"))),
         Some(("Event Viewer", Item::Open("eventvwr.msc"))),
@@ -1816,12 +1816,11 @@ fn start_button_menu(owner: HWND) {
         Some(("Turn off screen", Item::Power(Power::ScreenOff))),
         Some(("Lock", Item::Power(Power::Lock))),
         Some(("Sign out", Item::Power(Power::SignOut))),
-        Some(("Sleep", Item::Power(Power::Sleep))),
-        Some(("Shut down", Item::Power(Power::Shutdown))),
-        Some(("Restart", Item::Power(Power::Restart))),
-        None,
-        Some(("Desktop", Item::Desktop)),
     ];
+    // the same power choices Windows' own menu offers right now (Hibernate, Update and ...)
+    entries.extend(power::windows_power_choices().into_iter().map(|p| Some((p.label(), Item::Power(p)))));
+    entries.push(None);
+    entries.push(Some(("Desktop", Item::Desktop)));
     let items: Vec<(usize, String, bool)> = entries
         .iter()
         .enumerate()
@@ -1896,9 +1895,9 @@ fn lang_menu(owner: HWND) {
 /// Account and power menus of the Start panel's footer buttons.
 fn start_footer_menu(hwnd: HWND, hit: startmenu::StartHit) {
     use power::Power;
-    let choices: &[Power] = match hit {
-        startmenu::StartHit::User => &[Power::Lock, Power::SignOut],
-        startmenu::StartHit::Power => &[Power::ScreenOff, Power::Sleep, Power::Shutdown, Power::Restart],
+    let choices: Vec<Power> = match hit {
+        startmenu::StartHit::User => vec![Power::Lock, Power::SignOut],
+        startmenu::StartHit::Power => power::power_menu(),
         _ => return,
     };
     let items: Vec<(usize, String, bool)> =
