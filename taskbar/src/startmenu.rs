@@ -81,6 +81,227 @@ pub struct Command {
     pub key: String,
     /// a program from the PATH (shown only for close matches)
     pub extra: bool,
+    /// a setting: a Settings page or a Control Panel task (no "Run as administrator")
+    pub setting: bool,
+    /// shown dimmed at the right while searching ("Settings", "Power Options")
+    pub tag: String,
+    /// more words that find it ("sleep monitor"), lowercase
+    pub keywords: String,
+    /// what its icon comes from (usually `path`)
+    pub icon: String,
+}
+
+impl Command {
+    fn tool(name: &str, path: String, args: &str, key: String, extra: bool) -> Command {
+        Command {
+            name: name.to_string(),
+            icon: path.clone(),
+            path,
+            args: args.to_string(),
+            key,
+            extra,
+            setting: false,
+            tag: String::new(),
+            keywords: String::new(),
+        }
+    }
+}
+
+/// The Settings app, for the icon of its pages.
+const SETTINGS_APP: &str = r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+/// Settings app pages search finds: (name, `ms-settings:` page, more words that find it).
+/// Windows' own index of them has no links to open them, hence this list.
+const SETTINGS_PAGES: &[(&str, &str, &str)] = &[
+    ("Settings", "", "control panel options preferences"),
+    // System
+    ("Display", "display", "screen resolution brightness scale monitor orientation hdr refresh rate"),
+    ("Night light", "nightlight", "blue light warm color temperature"),
+    ("Sound", "sound", "audio volume speakers headphones microphone output input"),
+    ("Volume mixer", "apps-volume", "app volume audio"),
+    ("Notifications", "notifications", "alerts banners do not disturb"),
+    ("Focus", "quiethours", "focus assist do not disturb"),
+    ("Power & battery", "powersleep", "power mode plan sleep screen timeout battery energy saver lid"),
+    ("Battery saver", "batterysaver", "battery energy saver"),
+    ("Storage", "storagesense", "disk space storage sense cleanup temporary files"),
+    ("Nearby sharing", "crossdevice", "share files"),
+    ("Multitasking", "multitasking", "snap windows alt tab virtual desktops"),
+    ("For developers", "developers", "developer mode sudo"),
+    ("Activation", "activation", "product key license"),
+    ("Troubleshoot", "troubleshoot", "fix problems troubleshooters"),
+    ("Recovery", "recovery", "reset this pc advanced startup go back"),
+    ("Projecting to this PC", "project", "miracast wireless display"),
+    ("Remote Desktop", "remotedesktop", "rdp remote access"),
+    ("Clipboard", "clipboard", "clipboard history paste"),
+    ("About", "about", "pc name rename this pc device specifications system info"),
+    // Bluetooth & devices
+    ("Bluetooth & devices", "bluetooth", "bluetooth pair add device"),
+    ("Printers & scanners", "printers", "printer scanner print"),
+    ("Mouse", "mousetouchpad", "mouse pointer speed scroll wheel buttons"),
+    ("Touchpad", "devices-touchpad", "touchpad trackpad gestures"),
+    ("Pen & Windows Ink", "pen", "pen ink stylus"),
+    ("AutoPlay", "autoplay", "autoplay removable"),
+    ("USB", "usb", "usb"),
+    ("Cameras", "camera", "webcam camera"),
+    ("Typing", "typing", "autocorrect spelling keyboard suggestions touch keyboard"),
+    // Network & internet
+    ("Network & internet", "network", "network internet connection status"),
+    ("Wi-Fi", "network-wifi", "wifi wireless wlan"),
+    ("Ethernet", "network-ethernet", "ethernet cable lan ip"),
+    ("VPN", "network-vpn", "vpn"),
+    ("Mobile hotspot", "network-mobilehotspot", "hotspot tethering"),
+    ("Airplane mode", "network-airplanemode", "flight mode"),
+    ("Proxy", "network-proxy", "proxy"),
+    ("Advanced network settings", "network-advancedsettings", "network adapters reset"),
+    // Personalization
+    ("Personalization", "personalization", "personalize"),
+    ("Background", "personalization-background", "wallpaper desktop background"),
+    ("Colors", "colors", "dark mode light mode accent color transparency"),
+    ("Themes", "themes", "theme desktop icons"),
+    ("Lock screen", "lockscreen", "lock screen screen saver"),
+    ("Fonts", "fonts", "fonts"),
+    ("Start", "personalization-start", "start menu"),
+    ("Taskbar", "taskbar", "taskbar system tray icons"),
+    // Apps
+    ("Installed apps", "appsfeatures", "uninstall programs remove apps features"),
+    ("Default apps", "defaultapps", "file associations open with default browser"),
+    ("Optional features", "optionalfeatures", "optional features"),
+    ("Startup apps", "startupapps", "startup boot autostart"),
+    ("Apps for websites", "appsforwebsites", "links"),
+    ("Offline maps", "maps", "maps"),
+    ("Video playback", "videoplayback", "video hdr"),
+    // Accounts
+    ("Your info", "yourinfo", "account picture microsoft account"),
+    ("Sign-in options", "signinoptions", "password pin windows hello fingerprint face dynamic lock"),
+    ("Email & accounts", "emailandaccounts", "email accounts"),
+    ("Family", "family-group", "family"),
+    ("Other users", "otherusers", "add user account"),
+    ("Windows Backup", "backup", "backup onedrive"),
+    ("Access work or school", "workplace", "work school"),
+    // Time & language
+    ("Date & time", "dateandtime", "clock time zone"),
+    ("Language & region", "regionlanguage", "language region format keyboard layout input"),
+    ("Speech", "speech", "voice speech"),
+    // Gaming
+    ("Game Mode", "gaming-gamemode", "gaming"),
+    ("Game Bar", "gaming-gamebar", "xbox gaming"),
+    ("Captures", "gaming-gamedvr", "screen recording gaming"),
+    // Accessibility
+    ("Accessibility", "easeofaccess", "ease of access"),
+    ("Text size", "easeofaccess-display", "bigger text"),
+    ("Visual effects", "easeofaccess-visualeffects", "animations transparency scrollbars"),
+    ("Mouse pointer and touch", "easeofaccess-mousepointer", "cursor size color"),
+    ("Text cursor", "easeofaccess-cursor", "caret"),
+    ("Magnifier settings", "easeofaccess-magnifier", "zoom magnifier"),
+    ("Color filters", "easeofaccess-colorfilter", "color blind grayscale"),
+    ("Contrast themes", "easeofaccess-highcontrast", "high contrast"),
+    ("Narrator", "easeofaccess-narrator", "screen reader"),
+    ("Captions", "easeofaccess-closedcaptioning", "subtitles"),
+    ("Accessibility keyboard", "easeofaccess-keyboard", "sticky keys filter keys on-screen keyboard"),
+    // Privacy & security
+    ("Privacy & security", "privacy", "privacy security permissions"),
+    ("Windows Security", "windowsdefender", "antivirus defender virus firewall"),
+    ("Find my device", "findmydevice", "lost device"),
+    ("Location", "privacy-location", "gps location"),
+    ("Camera permissions", "privacy-webcam", "webcam camera privacy"),
+    ("Microphone permissions", "privacy-microphone", "microphone privacy"),
+    ("Diagnostics & feedback", "privacy-feedback", "telemetry diagnostic data"),
+    ("Search permissions", "search-permissions", "safesearch"),
+    ("Searching Windows", "cortana-windowssearch", "indexing search index"),
+    // Windows Update
+    ("Windows Update", "windowsupdate", "updates check for updates"),
+    ("Update history", "windowsupdate-history", "updates installed"),
+    ("Windows Update advanced options", "windowsupdate-options", "active hours restart"),
+    ("Windows Insider Program", "windowsinsider", "insider preview builds"),
+    ("Delivery Optimization", "delivery-optimization", "download bandwidth"),
+];
+
+/// Control Panel's "All Tasks" folder: every Control Panel task by name ("Choose a
+/// power plan", "Edit environment variables for your account"), what Start search
+/// also finds.
+const ALL_TASKS: &str = "shell:::{ED7BA470-8E54-465E-825C-99712043E01C}";
+
+/// Settings app pages and Control Panel tasks. Runs on the worker thread (COM is up).
+fn enumerate_settings() -> Vec<Command> {
+    let mut out: Vec<Command> = SETTINGS_PAGES
+        .iter()
+        .map(|&(name, page, words)| Command {
+            name: name.to_string(),
+            path: format!("ms-settings:{page}"),
+            args: String::new(),
+            key: String::new(),
+            extra: false,
+            setting: true,
+            tag: "Settings".to_string(),
+            keywords: words.to_string(),
+            icon: SETTINGS_APP.to_string(),
+        })
+        .collect();
+    out.extend(control_panel_tasks());
+    out
+}
+
+fn control_panel_tasks() -> Vec<Command> {
+    use windows::Win32::{
+        Storage::EnhancedStorage::{PKEY_ApplicationName, PKEY_Keywords},
+        System::Com::StructuredStorage::PropVariantToStringAlloc,
+        UI::Shell::{IShellItem2, SHGetIDListFromObject},
+    };
+    use windows::core::Interface;
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&windows::core::HSTRING::from(ALL_TASKS), None) else {
+            return out;
+        };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
+            return out;
+        };
+        loop {
+            let mut batch: [Option<IShellItem>; 32] = Default::default();
+            let mut fetched = 0u32;
+            if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            for item in batch.iter().take(fetched as usize).flatten() {
+                let text = |kind| -> Option<String> {
+                    let p = item.GetDisplayName(kind).ok()?;
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                };
+                let Some(name) = text(SIGDN_NORMALDISPLAY).filter(|n| !n.is_empty()) else { continue };
+                // tasks have no parsing name that leads back to them: keep their ID list
+                let Ok(pidl) = SHGetIDListFromObject(item) else { continue };
+                let path = util::pidl_to_text(pidl);
+                CoTaskMemFree(Some(pidl as *const _));
+                // its applet ("Power Options") and search words, when it has them
+                let prop = |key| -> String {
+                    let Ok(item2) = item.cast::<IShellItem2>() else { return String::new() };
+                    let Ok(v) = item2.GetProperty(key) else { return String::new() };
+                    let Ok(p) = PropVariantToStringAlloc(&v) else { return String::new() };
+                    let s = p.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                };
+                let tag = prop(&PKEY_ApplicationName);
+                let keywords = prop(&PKEY_Keywords).to_lowercase().replace(';', " ");
+                out.push(Command {
+                    name,
+                    icon: path.clone(),
+                    path,
+                    args: String::new(),
+                    key: String::new(),
+                    extra: false,
+                    setting: true,
+                    tag: if tag.is_empty() { "Control Panel".to_string() } else { tag },
+                    keywords,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    out
 }
 
 /// Windows tools Start search finds: (name, file, arguments).
@@ -176,7 +397,7 @@ pub fn enumerate_commands(apps: &mut [AppEntry]) -> Vec<Command> {
         }
         let Some(path) = resolve(file, &dirs) else { continue };
         known.insert(stem);
-        cmds.push(Command { name: name.to_string(), path, args: args.to_string(), key, extra: false });
+        cmds.push(Command::tool(name, path, args, key, false));
     }
     let mut extras: Vec<Command> = Vec::new();
     for dir in &dirs {
@@ -189,11 +410,12 @@ pub fn enumerate_commands(apps: &mut [AppEntry]) -> Vec<Command> {
                 continue;
             }
             let path = e.path().to_string_lossy().to_string();
-            extras.push(Command { name: stem.to_string(), path, args: String::new(), key, extra: true });
+            extras.push(Command::tool(stem, path, "", key, true));
         }
     }
     extras.sort_by(|a, b| a.key.cmp(&b.key));
     cmds.extend(extras);
+    cmds.extend(enumerate_settings());
     cmds
 }
 
@@ -227,7 +449,30 @@ fn score(name: &str, key: &str, q: &str) -> Option<u8> {
     if (!key.is_empty() && key.starts_with(q)) || n.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(q)) {
         return Some(1);
     }
-    n.contains(q).then_some(2)
+    if n.contains(q) {
+        return Some(2);
+    }
+    // several words, in any order: "plan power" finds "Choose a power plan"
+    let words: Vec<&str> = n.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let typed: Vec<&str> = q.split_whitespace().collect();
+    (typed.len() > 1 && typed.iter().all(|t| words.iter().any(|w| w.starts_with(t)))).then_some(2)
+}
+
+/// Like `score`, for a setting: its search words find it too, after name matches.
+fn score_setting(name: &str, keywords: &str, q: &str) -> Option<u8> {
+    if let Some(sc) = score(name, "", q) {
+        return Some(sc);
+    }
+    if keywords.is_empty() {
+        return None;
+    }
+    let name = name.to_lowercase();
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .chain(keywords.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    q.split_whitespace().all(|t| words.iter().any(|w| w.starts_with(t))).then_some(3)
 }
 
 pub fn shell_path(id: &str) -> String {
@@ -628,7 +873,8 @@ impl StartMenu {
     /// Whether "Run as administrator" makes sense (not for Store apps).
     pub fn can_elevate(&self, hit: StartHit) -> bool {
         match hit {
-            StartHit::Cmd(_) | StartHit::Run => true,
+            StartHit::Cmd(i) => self.commands.get(i).is_some_and(|c| !c.setting),
+            StartHit::Run => true,
             StartHit::Pinned(_) | StartHit::App(_) | StartHit::Recent(_) => {
                 self.id_of(hit).is_some_and(|id| !id.contains('!'))
             }
@@ -651,7 +897,11 @@ impl StartMenu {
         }
         let mut extras = 0;
         for (i, c) in self.commands.iter().enumerate() {
-            if !c.extra {
+            if c.setting {
+                if let Some(sc) = score_setting(&c.name, &c.keywords, &q) {
+                    ranked.push((sc, StartHit::Cmd(i)));
+                }
+            } else if !c.extra {
                 if let Some(sc) = score(&c.name, &c.key, &q) {
                     ranked.push((sc, StartHit::Cmd(i)));
                 }
@@ -866,7 +1116,7 @@ impl StartMenu {
             want(shell_path(&a.id), Self::row_px(s));
         }
         for c in self.commands.iter().filter(|c| !c.extra) {
-            want(c.path.clone(), Self::row_px(s));
+            want(c.icon.clone(), Self::row_px(s));
         }
     }
 
@@ -1138,8 +1388,14 @@ impl StartMenu {
                     }
                     StartHit::Cmd(i) => {
                         let c = &self.commands[i];
-                        let key = if c.extra { "command".to_string() } else { c.key.clone() };
-                        (Some(c.path.clone()), c.name.clone(), key)
+                        let key = if c.extra {
+                            "command".to_string()
+                        } else if !c.tag.is_empty() {
+                            c.tag.clone()
+                        } else {
+                            c.key.clone()
+                        };
+                        (Some(c.icon.clone()), c.name.clone(), key)
                     }
                     _ => (None, format!("Run \u{201C}{}\u{201D}", self.query.trim()), "Enter".to_string()),
                 };

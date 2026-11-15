@@ -227,6 +227,11 @@ pub fn send_keys(keys: &[VIRTUAL_KEY]) {
 
 /// Opens a file, folder, URI or `shell:` path.
 pub fn shell_open(target: &str, args: Option<&str>) {
+    // a shell item by its ID list (a Control Panel task): explorer.exe can't open these
+    if let Some(pidl) = pidl_from_text(target) {
+        open_id_list(&pidl);
+        return;
+    }
     let (file, params) = if target.to_ascii_lowercase().starts_with("shell:") {
         ("explorer.exe".to_string(), Some(target.to_string()))
     } else {
@@ -243,6 +248,45 @@ pub fn shell_open(target: &str, args: Option<&str>) {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+/// A shell item's ID list as text (`pidl:<hex>`), so it can be kept like a path and
+/// handed to `shell_open` or the icon loader later.
+pub fn pidl_to_text(pidl: *const windows::Win32::UI::Shell::Common::ITEMIDLIST) -> String {
+    let len = unsafe { windows::Win32::UI::Shell::ILGetSize(Some(pidl)) } as usize;
+    let bytes = unsafe { std::slice::from_raw_parts(pidl as *const u8, len) };
+    let mut s = String::from("pidl:");
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// The ID list `pidl_to_text` made (word-aligned, as the shell expects).
+pub fn pidl_from_text(text: &str) -> Option<Vec<u16>> {
+    let hex = text.strip_prefix("pidl:")?.as_bytes();
+    let bytes: Vec<u8> = hex
+        .chunks(2)
+        .map(|c| std::str::from_utf8(c).ok().and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<_>>()?;
+    let mut words = vec![0u16; bytes.len().div_ceil(2) + 1];
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), words.as_mut_ptr() as *mut u8, bytes.len()) };
+    Some(words)
+}
+
+/// Opens a shell item by its ID list, the way double-clicking it would.
+fn open_id_list(pidl: &[u16]) {
+    use windows::Win32::UI::Shell::{SEE_MASK_IDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_IDLIST,
+        lpIDList: pidl.as_ptr() as *mut _,
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        crate::log!("open: shell item failed: {e}");
     }
 }
 

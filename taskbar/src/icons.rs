@@ -151,11 +151,14 @@ fn from_hbitmap(hbm: HBITMAP) -> Option<Image> {
     from_source(&bmp.cast().ok()?)
 }
 
-/// Icon for a file path or a shell parsing name like `shell:AppsFolder\<AUMID>`.
+/// Icon for a file path, a shell parsing name like `shell:AppsFolder\<AUMID>`, or a
+/// shell item's ID list (`pidl:<hex>`, see `util::pidl_to_text`).
 pub fn from_shell(name: &str, size: u32) -> Option<Image> {
     unsafe {
-        let factory: IShellItemImageFactory =
-            SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?;
+        let factory: IShellItemImageFactory = match crate::util::pidl_from_text(name) {
+            Some(pidl) => windows::Win32::UI::Shell::SHCreateItemFromIDList(pidl.as_ptr() as *const _).ok()?,
+            None => SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?,
+        };
         let hbm = factory
             .GetImage(
                 SIZE {
