@@ -950,8 +950,7 @@ impl StartMenu {
             rt.Clear(Some(&crate::backdrop::clear_color(cfg)));
 
             // search box
-            let mut y = pad;
-            let sb = rf(pad, y, w - pad, y + 40.0 * s);
+            let sb = rf(pad, pad, w - pad, pad + 40.0 * s);
             rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: sb, radiusX: radius, radiusY: radius }, &b_field);
             rt.FillRectangle(&rf(sb.left + 2.0 * s, sb.bottom - 2.0 * s, sb.right - 2.0 * s, sb.bottom), &b_accent);
             let tr = rf(sb.left + 14.0 * s, sb.top, sb.right - 14.0 * s, sb.bottom);
@@ -968,86 +967,6 @@ impl StartMenu {
                 }
                 rt.FillRectangle(&rf(caret_x, sb.top + 10.0 * s, caret_x + 1.0 * s, sb.bottom - 10.0 * s), &b_text);
             }
-            y = sb.bottom + 16.0 * s;
-
-            // pinned grid (hidden while searching)
-            if self.query.is_empty() {
-                draw_text("Pinned", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
-                y += 30.0 * s;
-                if self.pins.is_empty() {
-                    draw_text(
-                        "Right-click an app below and choose \"Pin to Start\"",
-                        &name_fmt,
-                        rf(pad + 4.0 * s, y, w - pad, y + 36.0 * s),
-                        &b_dim,
-                    );
-                    y += 44.0 * s;
-                } else {
-                    let cols = 6usize;
-                    let cell_w = (w - 2.0 * pad) / cols as f32;
-                    let cell_h = 84.0 * s;
-                    let icon = (40.0 * s).round();
-                    for (i, id) in self.pins.clone().iter().enumerate() {
-                        let (col, row) = ((i % cols) as f32, (i / cols) as f32);
-                        let r = rf(pad + col * cell_w, y + row * cell_h, pad + (col + 1.0) * cell_w, y + (row + 1.0) * cell_h);
-                        let hit = StartHit::Pinned(i);
-                        if hover_hit == Some(hit) {
-                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b_hover);
-                        }
-                        if let Some(img) = icon_for(&shell_path(id), Self::tile_px(s)) {
-                            if let Some(bmp) = cached_bitmap(&mut self.bitmaps, &rt, &img) {
-                                used.insert(img.id);
-                                let (cx, cy) = ((r.left + r.right) / 2.0, r.top + 10.0 * s + icon / 2.0);
-                                let (src, dst) = img.fit(cx, cy, icon);
-                                rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
-                            }
-                        }
-                        let label = rf(r.left + 4.0 * s, r.top + 54.0 * s, r.right - 4.0 * s, r.bottom - 4.0 * s);
-                        draw_text(&self.name_of(id), &tile_fmt, label, &b_text);
-                        items.push((hit, r));
-                    }
-                    let rows = self.pins.len().div_ceil(cols) as f32;
-                    y += rows * cell_h + 8.0 * s;
-                }
-
-                // recently added: a compact grid of small icons with the name and age
-                if cfg.start_recently_added && !self.recent.is_empty() {
-                    draw_text("Recently added", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
-                    y += 30.0 * s;
-                    let cols = 3usize;
-                    let cell_w = (w - 2.0 * pad) / cols as f32;
-                    let cell_h = 48.0 * s;
-                    let icon = (24.0 * s).round();
-                    let now = SystemTime::now();
-                    for (k, &i) in self.recent.clone().iter().enumerate() {
-                        let a = &self.apps[i];
-                        let (col, row) = ((k % cols) as f32, (k / cols) as f32);
-                        let r = rf(pad + col * cell_w, y + row * cell_h, pad + (col + 1.0) * cell_w, y + (row + 1.0) * cell_h);
-                        let hit = StartHit::Recent(k);
-                        if hover_hit == Some(hit) {
-                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b_hover);
-                        }
-                        if let Some(img) = icon_for(&shell_path(&a.id), Self::small_px(s)) {
-                            if let Some(bmp) = cached_bitmap(&mut self.bitmaps, &rt, &img) {
-                                used.insert(img.id);
-                                let (cx, cy) = (r.left + 10.0 * s + icon / 2.0, (r.top + r.bottom) / 2.0);
-                                let (src, dst) = img.fit(cx, cy, icon);
-                                rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
-                            }
-                        }
-                        let tx = r.left + 10.0 * s + icon + 10.0 * s;
-                        let mid = (r.top + r.bottom) / 2.0;
-                        draw_text(&a.name, &name_fmt, rf(tx, r.top + 4.0 * s, r.right - 6.0 * s, mid + 1.0 * s), &b_text);
-                        let age = a.added.map(|t| added_ago(now, t)).unwrap_or_default();
-                        draw_text(&age, &small_fmt, rf(tx, mid + 1.0 * s, r.right - 6.0 * s, r.bottom - 4.0 * s), &b_dim);
-                        items.push((hit, r));
-                    }
-                    y += self.recent.len().div_ceil(cols) as f32 * cell_h + 8.0 * s;
-                }
-                draw_text("All apps", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
-                y += 30.0 * s;
-            }
-
             // footer: account on the left, power on the right, like Windows' Start
             let foot_h = 56.0 * s;
             let foot_top = h - foot_h;
@@ -1069,22 +988,141 @@ impl StartMenu {
             draw_text(&self.user_name, &name_fmt, rf(gl + glyph_w + 4.0 * s, by, user_r.right - 6.0 * s, by + bh), &b_text);
             draw_text("\u{E7E8}", &glyph_fmt, power_r, &b_text);
 
-            // app list, scrollable, clipped to its area
-            let list = rf(pad, y, w - pad, foot_top - 8.0 * s);
+            // Everything between the search box and the footer scrolls as one page, like
+            // Windows 11's Start: Pinned and Recently added scroll away, and All apps
+            // then has the whole height, its heading stuck to the top.
+            let view = rf(0.0, sb.bottom + 8.0 * s, w, foot_top - 8.0 * s);
+            let clip_to = |r: D2D_RECT_F, c: D2D_RECT_F| -> Option<D2D_RECT_F> {
+                let v = rf(r.left, r.top.max(c.top), r.right, r.bottom.min(c.bottom));
+                (v.bottom > v.top).then_some(v)
+            };
             let row_h = 40.0 * s;
             self.row_h = row_h;
             let shown = self.filtered();
-            self.max_scroll = (shown.len() as f32 * row_h - (list.bottom - list.top)).max(0.0);
-            self.scroll = self.scroll.clamp(0.0, self.max_scroll);
-            if shown.is_empty() {
-                draw_text("Loading apps...", &name_fmt, rf(list.left + 8.0 * s, list.top, list.right, list.top + row_h), &b_dim);
-            }
-            rt.PushAxisAlignedClip(&list, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            let icon = (28.0 * s).round();
-            let first = (self.scroll / row_h) as usize;
             let searching = !self.query.trim().is_empty();
+            let (pin_cols, pin_cell_h) = (6usize, 84.0 * s);
+            let (rec_cols, rec_cell_h) = (3usize, 48.0 * s);
+            let browsing = self.query.is_empty();
+            let show_recent = cfg.start_recently_added && !self.recent.is_empty();
+            let head_h = 30.0 * s;
+            // height above the app rows, to size the scroll before drawing
+            let pins_h = if self.pins.is_empty() {
+                44.0 * s
+            } else {
+                self.pins.len().div_ceil(pin_cols) as f32 * pin_cell_h + 8.0 * s
+            };
+            let recent_h = if show_recent { head_h + self.recent.len().div_ceil(rec_cols) as f32 * rec_cell_h + 8.0 * s } else { 0.0 };
+            let above_rows = 8.0 * s + if browsing { head_h + pins_h + recent_h + head_h } else { 0.0 };
+            let content_h = above_rows + shown.len().max(1) as f32 * row_h + 8.0 * s;
+            self.max_scroll = (content_h - (view.bottom - view.top)).max(0.0);
+            self.scroll = self.scroll.clamp(0.0, self.max_scroll);
+
+            rt.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            let mut y = view.top + 8.0 * s - self.scroll;
+            // pinned grid and recently added (hidden while searching)
+            let mut all_apps_head: Option<f32> = None;
+            if browsing {
+                draw_text("Pinned", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
+                y += head_h;
+                if self.pins.is_empty() {
+                    draw_text(
+                        "Right-click an app below and choose \"Pin to Start\"",
+                        &name_fmt,
+                        rf(pad + 4.0 * s, y, w - pad, y + 36.0 * s),
+                        &b_dim,
+                    );
+                } else {
+                    let cell_w = (w - 2.0 * pad) / pin_cols as f32;
+                    let icon = (40.0 * s).round();
+                    for (i, id) in self.pins.clone().iter().enumerate() {
+                        let (col, row) = ((i % pin_cols) as f32, (i / pin_cols) as f32);
+                        let r = rf(pad + col * cell_w, y + row * pin_cell_h, pad + (col + 1.0) * cell_w, y + (row + 1.0) * pin_cell_h);
+                        // scrolled out of sight
+                        let Some(vis) = clip_to(r, view) else { continue };
+                        let hit = StartHit::Pinned(i);
+                        if hover_hit == Some(hit) {
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b_hover);
+                        }
+                        if let Some(img) = icon_for(&shell_path(id), Self::tile_px(s)) {
+                            if let Some(bmp) = cached_bitmap(&mut self.bitmaps, &rt, &img) {
+                                used.insert(img.id);
+                                let (cx, cy) = ((r.left + r.right) / 2.0, r.top + 10.0 * s + icon / 2.0);
+                                let (src, dst) = img.fit(cx, cy, icon);
+                                rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
+                            }
+                        }
+                        let label = rf(r.left + 4.0 * s, r.top + 54.0 * s, r.right - 4.0 * s, r.bottom - 4.0 * s);
+                        draw_text(&self.name_of(id), &tile_fmt, label, &b_text);
+                        items.push((hit, vis));
+                    }
+                }
+                y += pins_h;
+
+                // recently added: a compact grid of small icons with the name and age
+                if show_recent {
+                    draw_text("Recently added", &head_fmt, rf(pad + 4.0 * s, y, w - pad, y + 24.0 * s), &b_text);
+                    y += head_h;
+                    let cell_w = (w - 2.0 * pad) / rec_cols as f32;
+                    let icon = (24.0 * s).round();
+                    let now = SystemTime::now();
+                    for (k, &i) in self.recent.clone().iter().enumerate() {
+                        let a = &self.apps[i];
+                        let (col, row) = ((k % rec_cols) as f32, (k / rec_cols) as f32);
+                        let r = rf(pad + col * cell_w, y + row * rec_cell_h, pad + (col + 1.0) * cell_w, y + (row + 1.0) * rec_cell_h);
+                        let Some(vis) = clip_to(r, view) else { continue };
+                        let hit = StartHit::Recent(k);
+                        if hover_hit == Some(hit) {
+                            rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b_hover);
+                        }
+                        if let Some(img) = icon_for(&shell_path(&a.id), Self::small_px(s)) {
+                            if let Some(bmp) = cached_bitmap(&mut self.bitmaps, &rt, &img) {
+                                used.insert(img.id);
+                                let (cx, cy) = (r.left + 10.0 * s + icon / 2.0, (r.top + r.bottom) / 2.0);
+                                let (src, dst) = img.fit(cx, cy, icon);
+                                rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
+                            }
+                        }
+                        let tx = r.left + 10.0 * s + icon + 10.0 * s;
+                        let mid = (r.top + r.bottom) / 2.0;
+                        draw_text(&a.name, &name_fmt, rf(tx, r.top + 4.0 * s, r.right - 6.0 * s, mid + 1.0 * s), &b_text);
+                        let age = a.added.map(|t| added_ago(now, t)).unwrap_or_default();
+                        draw_text(&age, &small_fmt, rf(tx, mid + 1.0 * s, r.right - 6.0 * s, r.bottom - 4.0 * s), &b_dim);
+                        items.push((hit, vis));
+                    }
+                    y += recent_h - head_h;
+                }
+                all_apps_head = Some(y);
+                y += head_h;
+            }
+            rt.PopAxisAlignedClip();
+
+            // "All apps" heading: scrolls up with the page, then stays at the top
+            let mut rows_clip = view;
+            if let Some(hy) = all_apps_head {
+                let stuck = hy < view.top;
+                let hy = hy.max(view.top);
+                if hy < view.bottom {
+                    rt.PushAxisAlignedClip(&view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    draw_text("All apps", &head_fmt, rf(pad + 4.0 * s, hy, w - pad, hy + 24.0 * s), &b_text);
+                    if stuck {
+                        rt.FillRectangle(&rf(pad, hy + head_h - 3.0 * s, w - pad, hy + head_h - 2.0 * s), &b_field);
+                    }
+                    rt.PopAxisAlignedClip();
+                }
+                rows_clip.top = (hy + head_h - 2.0 * s).min(view.bottom);
+            }
+
+            // app list (search results while searching), drawn under the heading
+            let list = rf(pad, rows_clip.top, w - pad, rows_clip.bottom);
+            let rows_top = y;
+            rt.PushAxisAlignedClip(&list, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if shown.is_empty() {
+                draw_text("Loading apps...", &name_fmt, rf(list.left + 8.0 * s, rows_top, list.right, rows_top + row_h), &b_dim);
+            }
+            let icon = (28.0 * s).round();
+            let first = ((list.top - rows_top) / row_h).max(0.0) as usize;
             for (k, &hit) in shown.iter().enumerate().skip(first) {
-                let top = list.top + k as f32 * row_h - self.scroll;
+                let top = rows_top + k as f32 * row_h;
                 if top > list.bottom {
                     break;
                 }
@@ -1124,8 +1162,7 @@ impl StartMenu {
                     draw_text(&key, &key_fmt, rf(r.left, r.top, r.right - 12.0 * s, r.bottom), &b_dim);
                 }
                 // hit area limited to the visible part of the row
-                let vis = rf(r.left, r.top.max(list.top), r.right, r.bottom.min(list.bottom));
-                if vis.bottom > vis.top {
+                if let Some(vis) = clip_to(r, list) {
                     items.push((hit, vis));
                 }
             }
