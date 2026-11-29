@@ -17,8 +17,9 @@ use windows::Win32::{
         Gdi::InvalidateRect,
     },
     UI::WindowsAndMessaging::{
-        CreateWindowExW, HWND_TOPMOST, SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
-        ShowWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CreateWindowExW, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP,
     },
 };
 use windows::core::w;
@@ -189,7 +190,14 @@ impl Flyout {
         self.size = (w, h);
         self.origin = (x, y);
         unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
+            if IsWindowVisible(self.hwnd).as_bool() {
+                // Already open (icons changed): move/resize only. Raising it again put
+                // it above the menu a tray app had just opened from it, e.g. when the
+                // app updated its icon right after showing the menu.
+                let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            } else {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
+            }
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
