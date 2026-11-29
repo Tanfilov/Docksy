@@ -25,6 +25,16 @@
   #error Arch must be arm64 or x64
 #endif
 #define BuildDir "..\target\" + Target + "\release"
+; Docksy and its tray hook link VCRUNTIME140.dll (Visual C++ 2015-2022 runtime); the
+; rest of the C runtime (UCRT) ships with Windows. Not bundled: when the machine
+; lacks a new enough runtime for its architecture, setup downloads Microsoft's
+; latest one. Minimum = the MSVC toolset Docksy is built with (14.44).
+#define VCRedistUrl "https://aka.ms/vs/17/release/vc_redist." + Arch + ".exe"
+#define VCRedistKey "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\" + Arch
+#ifndef VCMinMinor
+  ; (ISCC /DVCMinMinor=99 forces the download, to test it)
+  #define VCMinMinor "44"
+#endif
 
 [Setup]
 AppId={{6B2F3C1E-8D4A-4F7B-9E21-D0C5A7B3E914}
@@ -88,14 +98,106 @@ const
 function MoveFileEx(Existing: String; New: Cardinal; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
 
-{ Before installing over a running Docksy: close it. }
+var
+  DownloadPage: TDownloadWizardPage;
+  RuntimeNeedsRestart: Boolean;
+
+{ --- Visual C++ runtime ------------------------------------------------------ }
+
+{ True if this machine has the VC++ 2015-2022 runtime for this architecture,
+  version 14.{#VCMinMinor} or newer. }
+function VCRuntimeInstalled(): Boolean;
+var
+  Installed, Major, Minor: Cardinal;
+begin
+  Result :=
+    RegQueryDWordValue(HKLM64, '{#VCRedistKey}', 'Installed', Installed) and (Installed = 1) and
+    RegQueryDWordValue(HKLM64, '{#VCRedistKey}', 'Major', Major) and
+    RegQueryDWordValue(HKLM64, '{#VCRedistKey}', 'Minor', Minor) and
+    ((Major > 14) or ((Major = 14) and (Minor >= {#VCMinMinor})));
+end;
+
+{ Runs the downloaded redistributable silently. }
+procedure InstallVCRuntime(const Redist: String);
+var
+  Code: Integer;
+begin
+  if not Exec(Redist, '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Log(Format('VC++ runtime installer exit code: %d', [Code]));
+  case Code of
+    0, 1638: ;                            { installed / a newer one is already there }
+    3010: RuntimeNeedsRestart := True;    { installed, restart to finish }
+  else
+    SuppressibleMsgBox(
+      'The Microsoft Visual C++ Runtime could not be installed (code ' + IntToStr(Code) + ').' + #13#10 + #13#10 +
+      'Docksy needs it to start. Install it from:' + #13#10 + '{#VCRedistUrl}',
+      mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure InitializeWizard();
+begin
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
+end;
+
+{ After "Install" is clicked: fetch and install the runtime if it is missing. }
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Redist: String;
+begin
+  Result := True;
+  if (CurPageID <> wpReady) or VCRuntimeInstalled() then
+    exit;
+  DownloadPage.Clear;
+  DownloadPage.Add('{#VCRedistUrl}', 'vc_redist.{#Arch}.exe', '');
+  DownloadPage.SetText('Downloading the Microsoft Visual C++ Runtime ({#Arch})...', '');
+  DownloadPage.Show;
+  try
+    try
+      DownloadPage.Download;
+      Redist := ExpandConstant('{tmp}\vc_redist.{#Arch}.exe');
+      DownloadPage.SetText('Installing the Microsoft Visual C++ Runtime ({#Arch})...', '');
+      DownloadPage.ProgressBar.Style := npbstMarquee;
+      InstallVCRuntime(Redist);
+    except
+      if DownloadPage.AbortedByUser then
+        Log('VC++ runtime download cancelled')
+      else
+        Log('VC++ runtime download failed: ' + GetExceptionMessage);
+      Result := SuppressibleMsgBox(
+        'The Microsoft Visual C++ Runtime, which Docksy needs, could not be downloaded.' + #13#10 + #13#10 +
+        'Install Docksy anyway? It will not start until the runtime is installed from:' + #13#10 +
+        '{#VCRedistUrl}',
+        mbConfirmation, MB_YESNO, IDYES) = IDYES;
+    end;
+  finally
+    DownloadPage.ProgressBar.Style := npbstNormal;
+    DownloadPage.Hide;
+  end;
+end;
+
+{ Before installing over a running Docksy: close it. Also covers silent installs,
+  where the wizard pages (and their download step) may not run. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
   if FileExists(ExpandConstant('{app}\{#AppExe}')) then
     Exec(ExpandConstant('{app}\{#AppExe}'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if WizardSilent() and not VCRuntimeInstalled() then
+    try
+      DownloadTemporaryFile('{#VCRedistUrl}', 'vc_redist.{#Arch}.exe', '', nil);
+      InstallVCRuntime(ExpandConstant('{tmp}\vc_redist.{#Arch}.exe'));
+    except
+      Log('VC++ runtime download failed: ' + GetExceptionMessage);
+    end;
   Result := '';
+end;
+
+function NeedRestart(): Boolean;
+begin
+  Result := RuntimeNeedsRestart;
 end;
 
 { Explorer keeps loaded hook DLL copies locked until it restarts: delete what can
